@@ -167,7 +167,8 @@ type tab struct {
 	hover      int // the row under the pointer, -1 for none
 	menuRow    int // the row the open menu is about
 	err        string
-	scrollTo   int // line (from 1) to bring into view on the next frame, 0 for none
+	scrollTo   int     // line (from 1) to bring into view on the next frame, 0 for none
+	rowWidth   float32 // the widest row's width, 0 until measured
 }
 
 // New creates the app for a workspace, showing its texts in lang.
@@ -643,7 +644,7 @@ func (a *App) openFile(path string, start, end int) {
 }
 
 func (a *App) loadTab(t *tab) {
-	t.err, t.rows, t.hover = "", nil, -1
+	t.err, t.rows, t.hover, t.rowWidth = "", nil, -1, 0
 	if a.page == nil {
 		return
 	}
@@ -1111,8 +1112,10 @@ func (a *App) excerptView(c *ui.Context, b *block, section string) {
 			part := part
 			box := ui.Column(c.Key(fmt.Sprintf("part-%d", i))).FillWidth().Border(1, t.Border).Radius(8).Clip().PaddingY(8)
 			box.Children(func() {
-				ui.Scroll(c).ScrollbarAxes(true, false).FillWidth().Children(func() {
-					ui.Column(c).FillWidth().Children(func() {
+				// Long lines scroll sideways, with a scroll bar a mouse can
+				// drag, rather than being cut off at the box's edge.
+				ui.ScrollHorizontal(c).FillWidth().Children(func() {
+					ui.Column(c).Grow(1).Shrink(0).Children(func() {
 						for j, r := range part.rows {
 							row := drawRow(c.Key(j), r, false, false)
 							if row.Hovered() {
@@ -1439,7 +1442,7 @@ func (a *App) fileView(c *ui.Context) {
 					a.threadMark(c.Key(fmt.Sprintf("mark-%d", th.id)), th)
 				}
 			})
-		}).Grow(1).FillWidth().Padding(6, 0, 160, 0)
+		}).Grow(1).FillWidth().Padding(6, 0, 160, 0).RowWidth(a.rowWidth(c, tb))
 		list.ObserveInput(func(ev ui.InputEvent) {
 			if ev.Kind == ui.InputPointerDown && (ev.Button == 1 || ev.Mods&ui.Ctrl != 0) {
 				tb.menuRow = tb.hover
