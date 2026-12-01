@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -158,4 +159,46 @@ func (a *App) threadsOn(path string) map[[2]int][]*thread {
 func rowKey(r codeRow) [2]int {
 	side, n := r.side()
 	return [2]int{int(side), n}
+}
+
+// rowWidth is how wide the file's rows are as drawRow numbers them: its
+// longest line's, so that the list scrolls sideways to show all of it.
+func (a *App) rowWidth(c *ui.Context, tb *tab) float32 {
+	if tb.rowWidth == 0 {
+		longest, cols := "", 0
+		for _, r := range tb.rows {
+			var b strings.Builder
+			for _, s := range r.spans {
+				b.WriteString(s.Text)
+			}
+			line := expandTabs(b.String(), 4)
+			if n := len([]rune(line)); n > cols {
+				longest, cols = line, n
+			}
+		}
+		w, _ := c.MeasureText(0, ui.Span{Text: longest, Font: codeFont.Family, Size: codeFont.Size})
+		// Padding 14 each side, the line number's 44 and its margin 14.
+		tb.rowWidth = w + 14 + 44 + 14 + 14 + 1
+	}
+	return tb.rowWidth
+}
+
+// expandTabs puts spaces for tabs, to stops every size columns.
+func expandTabs(s string, size int) string {
+	if !strings.Contains(s, "\t") {
+		return s
+	}
+	var b strings.Builder
+	col := 0
+	for _, r := range s {
+		if r == '\t' {
+			n := size - col%size
+			b.WriteString(strings.Repeat(" ", n))
+			col += n
+			continue
+		}
+		b.WriteRune(r)
+		col++
+	}
+	return b.String()
 }
