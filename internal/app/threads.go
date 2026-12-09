@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
@@ -81,20 +82,38 @@ type thread struct {
 	side    editor.DiffSide
 	start   int // file lines, from 1
 	end     int
-	msgs    []message
-	draft   string
-	busy    bool
+	msgs    []*message
+	msgsRev *ui.Signal[int] // bumped as a message is added
+	draft   *ui.Signal[string]
+	busy    *ui.Signal[bool]
 	conv    conversation
 	cancel  context.CancelFunc
-	focus   bool // bring into view and focus its input on the next frame
+	focus   bool // bring into view and focus its input as it shows
 }
 
+// message is a question, or an answer as it comes in.
 type message struct {
+	id     int // its index in the thread
 	user   bool
-	text   string
-	tools  []string
-	denied []string // what the agent asked to do and was refused
-	err    string
+	text   *ui.Signal[string]
+	tools  *ui.Signal[[]string]
+	denied *ui.Signal[[]string] // what the agent asked to do and was refused
+	err    *ui.Signal[string]
+	done   *ui.Signal[bool] // the answer is complete
+}
+
+func (th *thread) addMessage(user bool, text string) *message {
+	m := &message{
+		id: len(th.msgs), user: user,
+		text:   ui.NewSignal(text),
+		tools:  ui.NewSignalFunc[[]string](nil, nil),
+		denied: ui.NewSignalFunc[[]string](nil, nil),
+		err:    ui.NewSignal(""),
+		done:   ui.NewSignal(user),
+	}
+	th.msgs = append(th.msgs, m)
+	bump(th.msgsRev)
+	return m
 }
 
 // setAgent chooses the agent questions go to.
@@ -135,8 +154,10 @@ func (a *App) newThread(th thread) *thread {
 	}
 	a.threadSeq++
 	th.id, th.view = a.threadSeq, a.view
+	th.msgsRev, th.draft, th.busy = ui.NewSignal(0), ui.NewSignal(""), ui.NewSignal(false)
 	t := &th
 	a.threads = append(a.threads, t)
+	bump(a.rev.threads)
 	a.focusThread(t)
 	return t
 }
@@ -144,6 +165,7 @@ func (a *App) newThread(th thread) *thread {
 func (a *App) focusThread(th *thread) {
 	a.questionsOpen, a.rightOpen = true, true
 	th.focus = true
+	bump(a.rev.pane)
 }
 
 func (a *App) deleteThread(th *thread) {
@@ -153,6 +175,7 @@ func (a *App) deleteThread(th *thread) {
 	for i, t := range a.threads {
 		if t == th {
 			a.threads = append(a.threads[:i], a.threads[i+1:]...)
+			bump(a.rev.threads)
 			return
 		}
 	}
@@ -187,13 +210,14 @@ func (a *App) update(fn func()) {
 // context: what changed, where the guide is, and the lines or section asked
 // about.
 func (a *App) send(th *thread) {
-	text := strings.TrimSpace(th.draft)
-	if text == "" || th.busy || a.page == nil || a.agents == nil {
+	text := strings.TrimSpace(th.draft.Peek())
+	if text == "" || th.busy.Peek() || a.page == nil || a.agents == nil {
 		return
 	}
-	th.draft = ""
-	th.msgs = append(th.msgs, message{user: true, text: text}, message{})
-	th.busy = true
+	th.draft.Set("")
+	th.addMessage(true, text)
+	answer := th.addMessage(false, "")
+	th.busy.Set(true)
 	ctx, cancel := context.WithCancel(context.Background())
 	th.cancel = cancel
 	conv := th.conv
@@ -218,22 +242,25 @@ func (a *App) send(th *thread) {
 		if err == nil {
 			err = conv.Prompt(ctx, prompt, func(e agent.Event) {
 				a.update(func() {
-					last := &th.msgs[len(th.msgs)-1]
-					last.text += e.Text
+					if e.Text != "" {
+						answer.text.Update(func(t string) string { return t + e.Text })
+					}
 					if e.Tool != "" {
-						last.tools = append(last.tools, e.Tool)
+						answer.tools.Update(func(ts []string) []string { return append(ts, e.Tool) })
 					}
 					if e.Denied != "" {
-						last.denied = append(last.denied, e.Denied)
+						answer.denied.Update(func(ds []string) []string { return append(ds, e.Denied) })
 					}
 				})
 			})
 		}
 		a.update(func() {
-			th.busy, th.cancel = false, nil
+			th.cancel = nil
+			th.busy.Set(false)
 			if err != nil && ctx.Err() == nil {
-				th.msgs[len(th.msgs)-1].err = err.Error()
+				answer.err.Set(err.Error())
 			}
+			answer.done.Set(true)
 		})
 	}
 	if a.win == nil {
@@ -312,105 +339,100 @@ func (a *App) snippet(cmp *repo.Comparison, th *thread) string {
 
 // ---------- the Questions panel ----------
 
-func (a *App) questionsPanel(c *ui.Context) {
-	t := c.Theme()
-	ui.Column(c).Grow(1).FillHeight().Children(func() {
-		ui.Row(c).PaddingX(12).PaddingY(6).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, a.agentTitle).FontSize(12).Bold()
-			ui.Text(c, a.tx.ReadOnly).FontSize(11).TextColor(t.TextMuted)
-			ui.Spacer(c)
-			if ui.Button(c.Key("new-question"), a.tx.NewQuestion).Clicked() {
-				a.askChange()
-			}
+func (a *App) questionsPanel() {
+	ui.Column().Style(s.Grow(1), s.Height(s.Fill)).Children(func() {
+		ui.Row().Style(s.PaddingX(12), s.PaddingY(6), s.Gap(8), centered).Children(func() {
+			ui.Text(a.agentTitle).Style(s.FontSize(12), bold)
+			ui.Text(a.tx.ReadOnly).Style(s.FontSize(11), muted)
+			ui.Spacer()
+			ui.Button(a.tx.NewQuestion).OnClick(a.askChange)
 		})
-		ui.Divider(c)
-		threads := a.viewThreads()
-		ui.Scroll(c).Grow(1).Children(func() {
-			ui.Column(c).Padding(12, 12, 160, 12).Gap(14).FillWidth().Children(func() {
-				if len(threads) == 0 {
-					ui.Text(c, a.tx.NoQuestions).FontSize(13).TextColor(t.TextMuted)
+		ui.Divider()
+		ui.ScrollView().Style(s.Grow(1), fillWidth).Children(func() {
+			ui.Column().Style(s.Padding(12, 12, 160, 12), s.Gap(14), fillWidth).Children(func() {
+				// The newest first.
+				threads := func() []*thread {
+					a.rev.threads.Get()
+					ths := a.viewThreads()
+					out := make([]*thread, 0, len(ths))
+					for i := len(ths) - 1; i >= 0; i-- {
+						out = append(out, ths[i])
+					}
+					return out
 				}
-				for i := len(threads) - 1; i >= 0; i-- {
-					a.threadCard(c.Key(fmt.Sprintf("thread-%d", threads[i].id)), threads[i])
-				}
+				ui.Show(func() bool { return len(threads()) == 0 }, func() {
+					ui.Text(a.tx.NoQuestions).Style(s.FontSize(13), muted)
+				})
+				ui.For(threads, func(th *thread) int { return th.id }, a.threadCard)
 			})
 		})
 	})
 }
 
-func (a *App) threadCard(c *ui.Context, th *thread) {
-	t := c.Theme()
-	card := ui.Column(c).Gap(8).Padding(12).Radius(8).Border(1, t.Border).FillWidth()
-	if th.focus {
-		card.ScrollIntoView()
-	}
-	card.Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			label := ui.Text(c, th.label).FontSize(12).Bold().Grow(1).Ellipsis("…")
+func (a *App) threadCard(th *thread) {
+	ui.Column().Style(s.Gap(8), s.Padding(12), s.Radius(8), s.BorderWidth(1), s.BorderColor(s.Palette.Border), fillWidth).Children(func() {
+		ui.Row().Style(s.Gap(8), centered).Children(func() {
+			label := ui.Text(th.label).Style(s.FontSize(12), bold, s.Grow(1), oneLine)
 			if th.kind == threadLine {
-				label.Underline().Cursor(ui.CursorPointer)
-				if label.Clicked() {
-					a.openFile(th.path, th.start, th.end)
-				}
+				label.Style(s.Underline(true), pointer).OnClick(func() { a.openFile(th.path, th.start, th.end) })
 			}
-			if ui.Text(c, "×").FontSize(12).TextColor(t.TextMuted).Cursor(ui.CursorPointer).Tooltip(a.tx.Delete).Clicked() {
-				a.deleteThread(th)
-			}
+			ui.Text("×").Style(s.FontSize(12), muted, pointer).Tooltip(a.tx.Delete).OnClick(func() { a.deleteThread(th) })
 		})
-		for i, m := range th.msgs {
-			cc := c.Key(fmt.Sprintf("msg-%d", i))
-			switch {
-			case m.user:
-				ui.Text(cc, m.text).FontSize(13).Padding(8).Radius(6).Background(t.Surface).FillWidth()
-			default:
-				streaming := th.busy && i == len(th.msgs)-1
-				if streaming && m.text == "" {
-					status := fmt.Sprintf(a.tx.Thinking, a.agentTitle)
-					if n := len(m.tools); n > 0 {
-						status = m.tools[n-1]
-					}
-					ui.Text(cc, status).FontSize(12).TextColor(t.TextMuted)
-				}
-				if m.text != "" {
-					if streaming {
-						markdown.Stream(cc, m.text, &a.md).FillWidth()
-					} else {
-						markdown.View(cc, m.text, &a.md).FillWidth()
-					}
-				}
-				if len(m.denied) > 0 {
-					ui.Text(cc.Key("denied"), fmt.Sprintf(a.tx.Denied, strings.Join(m.denied, ", "))).FontSize(12).TextColor(t.TextMuted).FillWidth()
-				}
-				if !streaming && m.text == "" && m.err == "" {
-					ui.Text(cc.Key("empty"), a.tx.NoAnswer).FontSize(12).TextColor(t.TextMuted).FillWidth()
-				}
-				if m.err != "" {
-					ui.Text(cc.Key("err"), m.err).FontSize(12).TextColor(t.Danger).FillWidth()
-				}
+		ui.For(func() []*message {
+			th.msgsRev.Get()
+			return th.msgs
+		}, func(m *message) int { return m.id }, func(m *message) {
+			if m.user {
+				ui.Text(m.text).Style(s.FontSize(13), s.Padding(8), s.Radius(6), s.Background(s.Palette.Surface), fillWidth)
+				return
 			}
-		}
-		input := ui.TextArea(c.Key("draft"), &th.draft).Placeholder(a.tx.AskPlaceholder).FillWidth().Height(64)
+			a.answer(m)
+		})
+		send := func() { a.send(th) }
+		input := ui.TextArea(th.draft).Placeholder(a.tx.AskPlaceholder).OnSubmit(send) // Cmd+Enter
+		input.Style(fillWidth, s.Height(64))
 		if th.focus {
-			input.Focus()
+			input.AutoFocus()
 			th.focus = false
 		}
-		send := false
-		if input.Focused() && c.Shortcut(ui.Cmd, ui.KeyEnter) {
-			send = true
-		}
-		ui.Row(c).Gap(8).Children(func() {
-			ui.Spacer(c)
-			if th.busy {
-				if ui.Button(c.Key("stop"), a.tx.Stop).Clicked() && th.cancel != nil {
-					th.cancel()
-				}
-			}
-			if ui.Button(c.Key("send"), a.tx.Send).Disabled(th.busy || strings.TrimSpace(th.draft) == "").Clicked() {
-				send = true
-			}
+		ui.Row().Style(s.Gap(8)).Children(func() {
+			ui.Spacer()
+			ui.Show(th.busy, func() {
+				ui.Button(a.tx.Stop).OnClick(func() {
+					if th.cancel != nil {
+						th.cancel()
+					}
+				})
+			})
+			ui.Button(a.tx.Send).Disabled(func() bool {
+				return th.busy.Get() || strings.TrimSpace(th.draft.Get()) == ""
+			}).OnClick(send)
 		})
-		if send {
-			a.send(th)
-		}
+	})
+}
+
+// answer shows the agent's answer as it comes in: what it is doing until
+// the first words, then the words.
+func (a *App) answer(m *message) {
+	small := s.Of(s.FontSize(12), fillWidth)
+	ui.Show(func() bool { return !m.done.Get() && m.text.Get() == "" }, func() {
+		ui.Text(func() string {
+			if tools := m.tools.Get(); len(tools) > 0 {
+				return tools[len(tools)-1]
+			}
+			return fmt.Sprintf(a.tx.Thinking, a.agentTitle)
+		}).Style(small, muted)
+	})
+	ui.Show(func() bool { return m.text.Get() != "" }, func() {
+		markdown.Stream(m.text, m.done, &a.md).Style(fillWidth)
+	})
+	ui.Show(func() bool { return len(m.denied.Get()) > 0 }, func() {
+		ui.Text(func() string { return fmt.Sprintf(a.tx.Denied, strings.Join(m.denied.Get(), ", ")) }).Style(small, muted)
+	})
+	ui.Show(func() bool { return m.done.Get() && m.text.Get() == "" && m.err.Get() == "" }, func() {
+		ui.Text(a.tx.NoAnswer).Style(small, muted)
+	})
+	ui.Show(func() bool { return m.err.Get() != "" }, func() {
+		ui.Text(m.err).Style(small, danger)
 	})
 }

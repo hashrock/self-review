@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/hashrock/self-review/internal/repo"
@@ -22,27 +23,27 @@ func TestLongLinesScrollSideways(t *testing.T) {
 		t.Run(view, func(t *testing.T) {
 			a := &App{}
 			tb := &tab{rows: rows}
-			var shortRow, longRow ui.Rect
+			var short, long ui.Element
 			note := func(i int, e ui.Element) {
 				if i == 0 {
-					shortRow = e.Bounds()
+					short = e
 				} else {
-					longRow = e.Bounds()
+					long = e
 				}
 			}
-			tt := ui.NewTester(func(c *ui.Context) {
-				ui.Column(c).Fill().Children(func() {
+			tt := ui.NewTester(func() {
+				ui.Column().Style(fill).Children(func() {
 					if view == "file" {
-						ui.List(c, &tb.list, len(rows), func(i int) {
-							note(i, drawRow(c, rows[i], true, false))
-						}).Grow(1).FillWidth().RowWidth(a.rowWidth(c, tb))
+						ui.List([]int{0, 1}, func(i int) int { return i }, func(i int, _ ui.ListRow) {
+							note(i, drawRow(rows[i], true, false))
+						}).Style(s.Grow(1), fillWidth).RowWidth(a.rowWidth(tb))
 						return
 					}
-					ui.Column(c).FillWidth().Clip().Children(func() {
-						ui.ScrollHorizontal(c).FillWidth().Children(func() {
-							ui.Column(c).Grow(1).Shrink(0).Children(func() {
+					ui.Column().Style(fillWidth, s.Overflow(s.Clip)).Children(func() {
+						ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), fillWidth).Children(func() {
+							ui.Column().Style(s.Grow(1), s.NoShrink(true)).Children(func() {
 								for j, r := range rows {
-									note(j, drawRow(c.Key(j), r, false, false))
+									note(j, drawRow(r, false, false))
 								}
 							})
 						})
@@ -51,15 +52,17 @@ func TestLongLinesScrollSideways(t *testing.T) {
 			}, 400, 300)
 			tt.Frame()
 			tt.Frame()
+			shortRow, longRow := short.Bounds(), long.Bounds()
 			if longRow.W <= 400 {
 				t.Fatalf("long row %v: not wider than the view", longRow)
 			}
 			if shortRow.W != longRow.W {
 				t.Errorf("short row %v, long row %v: want them as wide", shortRow, longRow)
 			}
-			tt.Scroll(200, 20, 10000, 0)
+			tt.Scroll(ui.Point{X: 200, Y: 20}, 10000, 0)
 			tt.Frame()
 			tt.Frame()
+			longRow = long.Bounds()
 			if right := longRow.X + longRow.W; right > 401 || right < 390 {
 				t.Errorf("scrolled to the end: the long row at %v, want its end at the view's, 400", longRow)
 			}

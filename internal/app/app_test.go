@@ -22,8 +22,11 @@ func load(t *testing.T, a *App, view string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	p.init()
 	a.whole, a.list, a.base, a.page = whole, list, base, p
+	a.mode.Set(a.commitMode())
 	a.reopenTabs()
+	bump(a.rev.page)
 }
 
 // TestRender draws the window for the repository in SELF_REVIEW_REPO into
@@ -74,6 +77,7 @@ func TestRender(t *testing.T) {
 		if len(a.list) > 1 {
 			load(t, a, a.list[1].View)
 			a.tabs, a.active = nil, -1
+			bump(a.rev.pane)
 			shot("commit2", tt)
 		}
 	}
@@ -98,7 +102,7 @@ func TestFrameTime(t *testing.T) {
 	t.Logf("first frame: %v", time.Since(start))
 	start = time.Now()
 	for i := 0; i < 20; i++ {
-		tt.Wheel(300, 400, 0, -400)
+		tt.Wheel(ui.Point{X: 300, Y: 400}, 0, -400, false, 0)
 		tt.Frame()
 	}
 	t.Logf("scroll frame avg: %v", time.Since(start)/20)
