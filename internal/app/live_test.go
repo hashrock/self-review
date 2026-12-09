@@ -70,24 +70,24 @@ func TestLiveUI(t *testing.T) {
 	th := a.viewThreads()[0]
 	t.Logf("asked from the menu item %q: thread %q", item, th.label)
 
-	ask := func(q string) message {
+	ask := func(q string) *message {
 		t.Helper()
-		th.draft = q
+		th.draft.Set(q)
 		tt.Frame()
 		click(t, tt, "送信") // runs the turn to its end: no window, so in place
 		tt.Frame()
 		last := th.msgs[len(th.msgs)-1]
-		if th.busy {
+		if th.busy.Peek() {
 			t.Fatal("still busy after the turn")
 		}
-		t.Logf("Q: %s\nA (%d chars, tools %v, err %q):\n%s", q, len(last.text), last.tools, last.err, last.text)
+		t.Logf("Q: %s\nA (%d chars, tools %v, err %q):\n%s", q, len(last.text.Peek()), last.tools.Peek(), last.err.Peek(), last.text.Peek())
 		return last
 	}
 
 	// 2. The question and its answer.
 	m := ask("この条件で、シフトロックが OFF のときに P から出られる条件をひと言で。")
-	if m.err != "" || m.text == "" {
-		t.Fatalf("no answer: %+v", m)
+	if m.err.Peek() != "" || m.text.Peek() == "" {
+		t.Fatalf("no answer: %q %q", m.err.Peek(), m.text.Peek())
 	}
 	if !tt.HasText("💬 " + th.label + " · 1") {
 		t.Errorf("no mark under the line: %q", tt.Texts())
@@ -96,8 +96,8 @@ func TestLiveUI(t *testing.T) {
 
 	// 3. A follow-up in the same conversation knows the first.
 	m = ask("さっきの答えを英語で一文にして。")
-	if m.err != "" || m.text == "" {
-		t.Fatalf("no follow-up answer: %+v", m)
+	if m.err.Peek() != "" || m.text.Peek() == "" {
+		t.Fatalf("no follow-up answer: %q %q", m.err.Peek(), m.text.Peek())
 	}
 
 	// 4. A request to change code is refused, and nothing is written.
@@ -107,11 +107,12 @@ func TestLiveUI(t *testing.T) {
 		os.Remove(target)
 		t.Fatal("the agent wrote a file from the window")
 	}
-	if m.text == "" && len(m.denied) == 0 {
+	denied := m.denied.Peek()
+	if m.text.Peek() == "" && len(denied) == 0 {
 		t.Error("the refused turn shows neither an answer nor what was refused")
 	}
 	tt.Frame()
-	if len(m.denied) > 0 && !tt.HasText("読み取り専用のため断りました: "+strings.Join(m.denied, ", ")) {
+	if len(denied) > 0 && !tt.HasText("読み取り専用のため断りました: "+strings.Join(denied, ", ")) {
 		t.Errorf("refusal not shown: %q", tt.Texts())
 	}
 	shot("live-2")

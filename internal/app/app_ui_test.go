@@ -28,6 +28,21 @@ func newApp(t *testing.T) (*App, []string) {
 	return a, hs
 }
 
+// checkReactive fails the test where the view read signals once, wrote
+// them outside a handler, or made an effect that never runs again.
+func checkReactive(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("writes outside handlers: %v", w)
+	}
+	if e := tt.StaticEffects(); len(e) > 0 {
+		t.Errorf("effects that never run again: %v", e)
+	}
+}
+
 func click(t *testing.T, tt *ui.Tester, label string) {
 	t.Helper()
 	if err := tt.Click(label); err != nil {
@@ -94,6 +109,7 @@ func TestNavigateAndMarkViewed(t *testing.T) {
 	if a.view != review.ViewBranch {
 		t.Fatalf("switch off: %q", a.view)
 	}
+	checkReactive(t, tt)
 }
 
 func TestFileTabsClose(t *testing.T) {
@@ -113,6 +129,7 @@ func TestFileTabsClose(t *testing.T) {
 	if len(a.tabs) != 1 || a.tabs[0].path != "b.go" {
 		t.Fatalf("after close: %+v", a.tabs)
 	}
+	checkReactive(t, tt)
 }
 
 func TestEnglishTexts(t *testing.T) {
@@ -138,7 +155,7 @@ func TestWelcomeDrop(t *testing.T) {
 		opened = d
 		r, err := repo.Open(d)
 		if err != nil {
-			a.errorMsg = err.Error()
+			a.setError(err.Error())
 			return
 		}
 		ws, _ := review.Open(r, "", "", "")
@@ -152,7 +169,7 @@ func TestWelcomeDrop(t *testing.T) {
 			t.Fatalf("welcome missing %q: %q", s, tt.Texts())
 		}
 	}
-	if !tt.DropFiles(720, 450, dir) {
+	if !tt.DropFiles(ui.Point{X: 720, Y: 450}, dir) {
 		t.Fatal("drop not taken")
 	}
 	tt.Frame()
@@ -188,4 +205,5 @@ func TestWelcomeRecent(t *testing.T) {
 	if opened != "" || len(a.recent) != 1 || a.recent[0].Path != other {
 		t.Fatalf("after forget: opened %q, recent %+v", opened, a.recent)
 	}
+	checkReactive(t, tt)
 }

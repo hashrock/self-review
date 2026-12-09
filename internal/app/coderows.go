@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -68,15 +69,11 @@ func spansOf(text string, toks []editor.Token) []ui.Span {
 		if end <= prev {
 			continue
 		}
-		s := ui.Span{Text: text[prev:end]}
+		sp := ui.Span{Text: text[prev:end]}
 		if int(t.Kind) < len(codeTheme.Tokens) {
-			st := codeTheme.Tokens[t.Kind]
-			s.Color, s.Italic = st.Color, st.Italic
-			if st.Bold {
-				s.Weight = 600
-			}
+			sp.Style = tokenStyles[t.Kind]
 		}
-		spans = append(spans, s)
+		spans = append(spans, sp)
 		prev = end
 	}
 	if prev < len(text) {
@@ -88,26 +85,56 @@ func spansOf(text string, toks []editor.Token) []ui.Span {
 	return spans
 }
 
+// tokenStyles are the looks of the kinds of tokens, made once.
+var tokenStyles = func() []s.Attr {
+	out := make([]s.Attr, len(codeTheme.Tokens))
+	for k, st := range codeTheme.Tokens {
+		var attrs []s.Attr
+		if st.Color.IsSet() {
+			attrs = append(attrs, s.TextColor(st.Color))
+		}
+		if st.Italic {
+			attrs = append(attrs, s.Italic(true))
+		}
+		if st.Bold {
+			attrs = append(attrs, s.FontWeight(s.Semibold))
+		}
+		out[k] = s.Of(attrs...)
+	}
+	return out
+}()
+
+// codeFont, codeSize and codeLineHeight set the code's text, a little
+// larger than the defaults, for reading.
+const (
+	codeFont       = "monospace"
+	codeSize       = 13.5
+	codeLineHeight = 1.6
+)
+
 var (
-	addedTint   = codeTheme.Added.Alpha(0.13)
-	deletedTint = codeTheme.Deleted.Alpha(0.11)
-	focusTint   = ui.RGBA(113, 113, 122, 0.10)
+	addedTint   = s.Background(codeTheme.Added.Alpha(0.13))
+	deletedTint = s.Background(codeTheme.Deleted.Alpha(0.11))
+	focusTint   = s.Background(s.RGBA(113, 113, 122, 0.10))
+	rowLook     = s.Of(s.Width(s.Fill), s.Align(s.Baseline), s.PaddingX(14))
+	numberLook  = s.Of(s.Font(codeFont), s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Width(44), s.TextAlign(s.End), s.MarginEnd(14))
+	codeLook    = s.Of(s.Font(codeFont), s.FontSize(codeSize), s.LineHeight(codeLineHeight), s.NoWrap(true), s.TabSize(4))
+	markLook    = s.Of(s.Direction(s.Horizontal), s.PaddingX(14), s.PaddingY(4), s.Gap(6), s.Cursor(s.CursorPointer), s.Width(s.Fill), s.Hover(s.Background(s.Palette.SurfaceHover)))
 )
 
 // drawRow draws a code row: tinted by its change, with line numbers when
 // numbered, and focused (as a range opened from the guide) in gray.
-func drawRow(c *ui.Context, r codeRow, numbered, focused bool) ui.Element {
-	t := c.Theme()
-	row := ui.Row(c).FillWidth().AlignItems(ui.Baseline).PaddingX(14)
+func drawRow(r codeRow, numbered, focused bool) ui.Element {
+	tint := s.Attr{}
 	switch {
 	case r.typ == repo.Add:
-		row.Background(addedTint)
+		tint = addedTint
 	case r.typ == repo.Del:
-		row.Background(deletedTint)
+		tint = deletedTint
 	case focused:
-		row.Background(focusTint)
+		tint = focusTint
 	}
-	row.Children(func() {
+	return ui.Row().Style(rowLook, tint).Children(func() {
 		if numbered {
 			n := ""
 			if r.typ == repo.Del {
@@ -115,32 +142,26 @@ func drawRow(c *ui.Context, r codeRow, numbered, focused bool) ui.Element {
 			} else if r.new > 0 {
 				n = fmt.Sprint(r.new)
 			}
-			ui.Text(c, n).Font(codeFont.Family).FontSize(12).TextColor(t.TextMuted).Width(44).TextAlign(ui.End).MarginEnd(14).Unselectable()
+			ui.Text(n).Unselectable().Style(numberLook)
 		}
-		ui.RichText(c, r.spans...).Font(codeFont.Family).FontSize(codeFont.Size).LineHeight(codeLineHeight).NoWrap().TabSize(4)
+		ui.Spans(r.spans).Style(codeLook)
 	})
-	return row
 }
 
 // threadMark is the row under a line that has a conversation: click it to
 // open the conversation.
-func (a *App) threadMark(c *ui.Context, th *thread) {
-	t := c.Theme()
-	mark := ui.Row(c).PaddingX(14).PaddingY(4).Gap(6).Cursor(ui.CursorPointer).FillWidth()
-	if mark.Hovered() {
-		mark.Background(t.SurfaceHover)
-	}
-	if mark.Clicked() {
-		a.focusThread(th)
-	}
-	mark.Children(func() {
-		n := 0
-		for _, m := range th.msgs {
-			if m.user {
-				n++
+func (a *App) threadMark(th *thread) {
+	ui.Row().Style(markLook).OnClick(func() { a.focusThread(th) }).Children(func() {
+		ui.Text(func() string {
+			th.msgsRev.Get()
+			n := 0
+			for _, m := range th.msgs {
+				if m.user {
+					n++
+				}
 			}
-		}
-		ui.Textf(c, "💬 %s · %d", th.label, n).FontSize(12).TextColor(t.TextMuted).Unselectable()
+			return fmt.Sprintf("💬 %s · %d", th.label, n)
+		}).Unselectable().Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 	})
 }
 
@@ -163,20 +184,20 @@ func rowKey(r codeRow) [2]int {
 
 // rowWidth is how wide the file's rows are as drawRow numbers them: its
 // longest line's, so that the list scrolls sideways to show all of it.
-func (a *App) rowWidth(c *ui.Context, tb *tab) float32 {
+func (a *App) rowWidth(tb *tab) float32 {
 	if tb.rowWidth == 0 {
 		longest, cols := "", 0
 		for _, r := range tb.rows {
 			var b strings.Builder
-			for _, s := range r.spans {
-				b.WriteString(s.Text)
+			for _, sp := range r.spans {
+				b.WriteString(sp.Text)
 			}
 			line := expandTabs(b.String(), 4)
 			if n := len([]rune(line)); n > cols {
 				longest, cols = line, n
 			}
 		}
-		w, _ := c.MeasureText(0, ui.Span{Text: longest, Font: codeFont.Family, Size: codeFont.Size})
+		w := ui.ShapeText(longest, s.Of(s.Font(codeFont), s.FontSize(codeSize)), 0).Width
 		// Padding 14 each side, the line number's 44 and its margin 14.
 		tb.rowWidth = w + 14 + 44 + 14 + 14 + 1
 	}

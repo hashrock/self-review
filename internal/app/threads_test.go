@@ -51,7 +51,8 @@ func TestAskChange(t *testing.T) {
 	}
 	tt.Frame()
 	th := a.viewThreads()[0]
-	th.draft = "Why A?"
+	th.draft.Set("Why A?")
+	tt.Frame()
 	click(t, tt, "送信")
 	if len(f.prompts) != 1 {
 		t.Fatalf("prompts: %q", f.prompts)
@@ -63,16 +64,18 @@ func TestAskChange(t *testing.T) {
 		}
 	}
 	tt.Frame()
-	if !tt.HasText("It adds ") || th.busy {
-		t.Fatalf("answer not shown (busy %v): %q", th.busy, tt.Texts())
+	if !tt.HasText("It adds ") || th.busy.Peek() {
+		t.Fatalf("answer not shown (busy %v): %q", th.busy.Peek(), tt.Texts())
 	}
 
 	// A follow-up goes to the same conversation, without the context again.
-	th.draft = "And B?"
+	th.draft.Set("And B?")
+	tt.Frame()
 	click(t, tt, "送信")
 	if len(f.prompts) != 2 || f.prompts[1] != "And B?" {
 		t.Fatalf("follow-up: %q", f.prompts)
 	}
+	checkReactive(t, tt)
 }
 
 func TestAskSectionAndLines(t *testing.T) {
@@ -103,7 +106,7 @@ func TestAskSectionAndLines(t *testing.T) {
 	if lt.kind != threadLine || lt.label != "a.go:3" {
 		t.Fatalf("line thread: %+v", lt)
 	}
-	lt.draft = "Is this exported on purpose?"
+	lt.draft.Set("Is this exported on purpose?")
 	a.send(lt)
 	if p := f.prompts[0]; !strings.Contains(p, "about a.go:3") || !strings.Contains(p, "+func A() {}") {
 		t.Fatalf("line prompt:\n%s", p)
@@ -126,6 +129,8 @@ func TestAskSectionAndLines(t *testing.T) {
 	if len(a.viewThreads()) != 0 {
 		t.Fatal("threads leaked into another view")
 	}
+	tt.Frame()
+	checkReactive(t, tt)
 }
 
 func TestSplitSections(t *testing.T) {
@@ -146,7 +151,7 @@ func rightClick(t *testing.T, tt *ui.Tester, text string) {
 	if !ok {
 		t.Fatalf("no %q in %q", text, tt.Texts())
 	}
-	tt.Move(r.X+r.W/2, r.Y+r.H/2)
+	tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
 	tt.Frame() // hover reports the frame before
 	if err := tt.RightClick(text); err != nil {
